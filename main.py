@@ -2,7 +2,7 @@
 import streamlit as st
 import hashlib
 
-from pdf_reader import extract_text_from_pdf
+from reader import extract_text_from_pdf
 from chunking import create_chunks
 
 from retriever import (
