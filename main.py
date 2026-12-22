@@ -3,7 +3,7 @@ import streamlit as st
 import hashlib
 
 from reader import extract_text_from_pdf
-from chunking import create_chunks
+from chunking import create_fixed_chunks
 
 from retriever import (
     index_chunks,
@@ -93,7 +93,7 @@ if uploaded_files:
 
 
                     # STEP 2: Create chunks
-                    chunks = create_chunks(
+                    chunks = create_fixed_chunks(
                         pages,
                         chunk_size=500,
                         overlap=100
