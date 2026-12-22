@@ -17,3 +17,4 @@ def create_fixed_chunks(pages, chunk_size=500, overlap=100):
             # Move forward while retaining overlap
             start += chunk_size - overlap
     return all_chunks
+
