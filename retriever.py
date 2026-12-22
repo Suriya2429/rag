@@ -61,18 +61,16 @@ def index_chunks(chunks, file_name, file_hash):
     return len(texts)
 
 
-def retrieve_chunks(question, top_k=5):
 
-    # Check whether any documents are indexed
+def retrieve_chunks( question, top_k=5, distance_threshold=0.45 ):
+
     total_chunks = collection.count()
 
     if total_chunks == 0:
         return []
 
-    # Convert question into an embedding
     question_embedding = create_embeddings([question])
 
-    # Search all uploaded PDFs together
     results = collection.query(
         query_embeddings=question_embedding,
         n_results=min(top_k, total_chunks),
@@ -83,20 +81,30 @@ def retrieve_chunks(question, top_k=5):
         ]
     )
 
-    retrieved_chunks = []
+    relevant_chunks = []
 
     if results["documents"] and results["documents"][0]:
 
         for i, document in enumerate(results["documents"][0]):
 
-            metadata = results["metadatas"][0][i]
             distance = results["distances"][0][i]
 
-            retrieved_chunks.append({
+            # Reject unrelated document chunks
+            if distance > distance_threshold:
+                continue
+
+            metadata = results["metadatas"][0][i]
+
+            relevant_chunks.append({
                 "text": document,
                 "file_name": metadata["file_name"],
                 "page_number": metadata["page_number"],
                 "distance": distance
             })
 
-    return retrieved_chunks
+    # Most relevant chunks first
+    relevant_chunks.sort(
+        key=lambda x: x["distance"]
+    )
+
+    return relevant_chunks[:top_k]
