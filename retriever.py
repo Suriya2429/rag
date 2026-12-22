@@ -1,88 +1,95 @@
-
 import chromadb
 from sentence_transformers import SentenceTransformer
 
-
-# Connect to ChromaDB
-client = chromadb.PersistentClient(
-    path="./chroma_db"
-)
-
-collection = client.get_or_create_collection(
-    name="pdf_collection"
-)
-
-
 # Load embedding model
-embedding_model = SentenceTransformer(
-    "all-MiniLM-L6-v2"
-)
+embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+
+# Initialize persistent ChromaDB
+client = chromadb.PersistentClient(path="./chroma_db")
 
 
-# Store document chunks
-def store_chunks(chunks, file_hash, filename):
+def get_collection(collection_name):
 
-    embeddings = embedding_model.encode(
-        chunks,
-        normalize_embeddings=True
+    collection = client.get_or_create_collection(
+        name=collection_name,
+        metadata={"hnsw:space": "cosine"}
     )
+    return collection
 
-    ids = [
-        f"{file_hash}_{i}"
-        for i in range(len(chunks))
-    ]
+
+def create_embeddings(texts):
+    embeddings = embedding_model.encode(texts, convert_to_numpy=True)
+    return embeddings.tolist()
+
+
+def index_chunks(collection_name, chunks):
+
+    # Remove previous index for this PDF
+    try:
+        client.delete_collection(collection_name)
+    except Exception:
+        pass
+
+    collection = get_collection(collection_name)
+
+    texts = [chunk["text"] for chunk in chunks]
+    ids = [ f"chunk_{i}" for i in range(len(chunks)) ]
 
     metadatas = [
         {
-            "source": filename,
-            "source_hash": file_hash,
-            "chunk_number": i
+           "page_number": chunk["page_number"]
         }
-        for i in range(len(chunks))
+        for chunk in chunks
     ]
 
-    collection.upsert(
+    embeddings = create_embeddings(texts)
+
+    # Store chunks and embeddings
+    collection.add(
         ids=ids,
-        documents=chunks,
-        embeddings=embeddings.tolist(),
+        documents=texts,
+        embeddings=embeddings,
         metadatas=metadatas
     )
+    return len(texts)
 
-    return len(chunks)
 
 
-# Retrieve relevant chunks
-def retrieve_chunks(question, file_hash, top_k=3):
+def retrieve_chunks(collection_name, question, top_k=3, distance_threshold=0.45):
 
-    # Get matching documents
-    stored_documents = collection.get(
-        where={"source_hash": file_hash},
-        include=["metadatas"]
-    )
+    collection = get_collection(collection_name)
 
-    # Count matching document IDs
-    current_count = len(stored_documents["ids"])
-
-    if current_count == 0:
+    if collection.count() == 0:
         return []
 
-    # Convert question into embedding
-    question_embedding = embedding_model.encode(
-        [question],
-        normalize_embeddings=True
-    )
+    question_embedding = create_embeddings([question])
 
-    # Search ChromaDB
     results = collection.query(
-        query_embeddings=question_embedding.tolist(),
-        n_results=min(top_k, current_count),
-        where={"source_hash": file_hash},
-        include=["documents", "metadatas", "distances"]
+        query_embeddings=question_embedding,
+        n_results=min(top_k, collection.count()),
+        include=[
+            "documents",
+            "metadatas",
+            "distances"
+        ]
     )
 
-    documents = results["documents"]
+    retrieved_chunks = []
 
-    if not documents or not documents[0]:
-        return []
+    if results["documents"]:
 
-    return documents[0]
+        for i, document in enumerate(results["documents"][0]):
+
+            distance = results["distances"][0][i]
+
+            # Reject irrelevant chunks
+            if distance > distance_threshold:
+                continue
+
+            retrieved_chunks.append({
+                "text": document,
+                "page_number": results["metadatas"][0][i]["page_number"],
+                "distance": distance
+            })
+
+    return retrieved_chunks
