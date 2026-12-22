@@ -1,22 +1,23 @@
 
 import streamlit as st
-import ollama
 import hashlib
 
-from pdf_reader import extract_text
-from chunking import create_chunks
-from retriever import store_chunks, retrieve_chunks
+from pdf_reader import extract_text_from_pdf
+from chunking import create_fixed_chunks
+from retriever import index_chunks, retrieve_chunks
+from generator import generate_answer
 
 
-# Application configuration
 st.set_page_config(
-    page_title="PDF RAG Application",
+    page_title="My First PDF RAG App",
     page_icon="📚"
 )
 
-st.title("My PDF RAG Application")
+st.title("📚 My First PDF RAG Application")
 
-st.write("Upload a PDF and ask questions about it.")
+st.write(
+    "Upload a PDF and ask questions about its content."
+)
 
 
 # Upload PDF
@@ -26,63 +27,65 @@ uploaded_file = st.file_uploader(
 )
 
 
-# Process uploaded PDF
 if uploaded_file is not None:
 
     pdf_bytes = uploaded_file.getvalue()
 
+    # Unique ID for this PDF
     file_hash = hashlib.sha256(
         pdf_bytes
-    ).hexdigest()
+    ).hexdigest()[:20]
 
-    st.write("File:", uploaded_file.name)
+    collection_name = f"pdf_{file_hash}"
 
-    if st.session_state.get("indexed_hash") != file_hash:
+    st.success(
+        f"Uploaded: {uploaded_file.name}"
+    )
 
-        if st.button("Process PDF"):
+    if st.button("Process PDF"):
 
-            with st.spinner("Processing PDF..."):
+        with st.spinner("Reading PDF..."):
 
-                # Step 1: Extract text
-                text = extract_text(pdf_bytes)
+            pages = extract_text_from_pdf(pdf_bytes)
 
-                if not text.strip():
+        if not pages:
 
-                    st.error("No readable text found in PDF.")
+            st.error(
+                "No extractable text found. "
+                "The PDF may be scanned."
+            )
 
-                else:
+        else:
 
-                    # Step 2: Create chunks
-                    chunks = create_chunks(text)
+            with st.spinner("Creating chunks..."):
 
-                    # Step 3: Store chunks and embeddings
-                    total_chunks = store_chunks(
-                        chunks,
-                        file_hash,
-                        uploaded_file.name
-                    )
+                chunks = create_fixed_chunks(
+                    pages,
+                    chunk_size=500,
+                    overlap=100
+                )
 
-                    st.session_state.indexed_hash = file_hash
+            with st.spinner("Creating embeddings and indexing..."):
 
-                    st.success(
-                        f"PDF processed! {total_chunks} chunks stored."
-                    )
+                total_chunks = index_chunks(
+                    collection_name,
+                    chunks
+                )
 
-    else:
+            st.session_state.indexed_hash = file_hash
+            st.session_state.collection_name = collection_name
 
-        st.success("PDF already processed.")
+            st.success(
+                f"Successfully indexed {total_chunks} chunks!"
+            )
 
 
-# Ask questions
-if (
-    uploaded_file is not None
-    and st.session_state.get("indexed_hash")
-    == hashlib.sha256(uploaded_file.getvalue()).hexdigest()
-):
+# Question answering
+if "collection_name" in st.session_state:
 
     st.divider()
 
-    st.subheader("Ask your PDF")
+    st.subheader("Ask Questions")
 
     question = st.text_input(
         "Enter your question"
@@ -92,63 +95,44 @@ if (
 
         if question.strip():
 
-            with st.spinner("Searching and generating answer..."):
-
-                # Step 4: Retrieve relevant chunks
+            with st.spinner("Retrieving relevant information..."):
+                
                 relevant_chunks = retrieve_chunks(
+                    st.session_state.collection_name,
                     question,
-                    file_hash,
-                    top_k=3
+                    top_k=3,
+                    distance_threshold=0.45
                 )
 
-                if not relevant_chunks:
+                if relevant_chunks:
 
-                    st.warning("No relevant content found.")
+                    answer = generate_answer(
+                        question,
+                        relevant_chunks
+                    )
+
+                    st.subheader("Answer")
+                    st.write(answer)
+
+                    st.subheader("Retrieved Sources")
+
+                    for i, chunk in enumerate(relevant_chunks):
+
+                        with st.expander(
+                            f"Chunk {i+1} - Page {chunk['page_number']}"
+                        ):
+
+                            st.write(chunk["text"])
+
+                            st.caption(
+                                f"Distance: {chunk['distance']:.4f}"
+                            )
 
                 else:
 
-                    # Step 5: Prepare context
-                    context = "\n\n".join(relevant_chunks)
-
-                    # Step 6: Create prompt
-                    prompt = f"""
-                    Answer using only the information in the context.
-
-                    If the answer is not available, say so.
-
-                    Context:
-                    {context}
-
-                    Question:
-                    {question}
-                    """
-
-                    # Step 7: Call local LLM
-                    response = ollama.chat(
-                        model="qwen2.5:1.5b",
-                        messages=[
-                            {
-                                "role": "user",
-                                "content": prompt
-                            }
-                        ]
+                    st.warning(
+                        "Sorry, I couldn't find relevant information "
+                        "to answer your question in the uploaded PDF."
                     )
 
-                    # Step 8: Display answer
-                    st.subheader("Answer")
-
-                    st.write(response.message.content)
-
-                    with st.expander("View retrieved chunks"):
-
-                        for index, chunk in enumerate(relevant_chunks):
-
-                            st.write(f"Chunk {index + 1}")
-
-                            st.write(chunk)
-
-                            st.divider()
-
-        else:
-
-            st.warning("Please enter a question.")
+                    st.info("Retrieved Sources: No relevant chunks found.")
