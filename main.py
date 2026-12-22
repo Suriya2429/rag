@@ -2,137 +2,252 @@
 import streamlit as st
 import hashlib
 
-from reader import extract_text_from_pdf
-from chunking import create_fixed_chunks
-from retriever import index_chunks, retrieve_chunks
+from pdf_reader import extract_text_from_pdf
+from chunking import create_chunks
+
+from retriever import (
+    index_chunks,
+    retrieve_chunks
+)
+
 from generator import generate_answer
 
 
 st.set_page_config(
-    page_title="My First PDF RAG App",
+    page_title="Multiple PDF RAG",
     page_icon="📚"
 )
 
-st.title("📚 My First PDF RAG Application")
+st.title("📚 Multiple PDF RAG Application")
 
 st.write(
-    "Upload a PDF and ask questions about its content."
+    "Upload multiple PDFs and ask questions across all documents."
 )
 
 
-# Upload PDF
-uploaded_file = st.file_uploader(
-    "Upload your PDF",
-    type=["pdf"]
+# Store indexed PDF information
+if "indexed_docs" not in st.session_state:
+    st.session_state.indexed_docs = {}
+
+
+# Multiple PDF upload
+uploaded_files = st.file_uploader(
+    "Upload PDF files",
+    type=["pdf"],
+    accept_multiple_files=True
 )
 
 
-if uploaded_file is not None:
+# Display uploaded files
+if uploaded_files:
 
-    pdf_bytes = uploaded_file.getvalue()
+    st.subheader("Uploaded PDF files")
 
-    # Unique ID for this PDF
-    file_hash = hashlib.sha256(
-        pdf_bytes
-    ).hexdigest()[:20]
+    for pdf in uploaded_files:
 
-    collection_name = f"pdf_{file_hash}"
+        st.write(f"📄 {pdf.name}")
 
-    st.success(
-        f"Uploaded: {uploaded_file.name}"
-    )
 
-    if st.button("Process PDF"):
+    # Process all PDFs
+    if st.button("Process All PDFs"):
 
-        with st.spinner("Reading PDF..."):
+        for pdf in uploaded_files:
 
-            pages = extract_text_from_pdf(pdf_bytes)
+            pdf_bytes = pdf.getvalue()
 
-        if not pages:
+            # Generate unique hash
+            file_hash = hashlib.sha256(
+                pdf_bytes
+            ).hexdigest()[:20]
 
-            st.error(
-                "No extractable text found. "
-                "The PDF may be scanned."
-            )
+            collection_name = f"pdf_{file_hash}"
 
-        else:
+            # Skip already indexed PDFs
+            if file_hash in st.session_state.indexed_docs:
 
-            with st.spinner("Creating chunks..."):
-
-                chunks = create_fixed_chunks(
-                    pages,
-                    chunk_size=500,
-                    overlap=100
+                st.info(
+                    f"{pdf.name} is already indexed."
                 )
 
-            with st.spinner("Creating embeddings and indexing..."):
+                continue
 
-                total_chunks = index_chunks(
-                    collection_name,
-                    chunks
+
+            try:
+
+                with st.spinner(
+                    f"Processing {pdf.name}..."
+                ):
+
+                    # STEP 1: Extract PDF text
+                    pages = extract_text_from_pdf(
+                        pdf_bytes
+                    )
+
+                    if not pages:
+
+                        st.warning(
+                            f"No extractable text found in {pdf.name}."
+                        )
+
+                        continue
+
+
+                    # STEP 2: Create chunks
+                    chunks = create_chunks(
+                        pages,
+                        chunk_size=500,
+                        overlap=100
+                    )
+
+                    if not chunks:
+
+                        st.warning(
+                            f"No chunks created for {pdf.name}."
+                        )
+
+                        continue
+
+
+                    # STEP 3: Create embeddings
+                    # STEP 4: Store in ChromaDB
+                    total_chunks = index_chunks(
+                        collection_name,
+                        chunks,
+                        pdf.name
+                    )
+
+
+                    # Save PDF information
+                    st.session_state.indexed_docs[
+                        file_hash
+                    ] = {
+
+                        "file_name": pdf.name,
+
+                        "collection_name": collection_name,
+
+                        "total_chunks": total_chunks
+
+                    }
+
+
+                st.success(
+                    f"{pdf.name}: {total_chunks} chunks indexed successfully!"
                 )
 
-            st.session_state.indexed_hash = file_hash
-            st.session_state.collection_name = collection_name
 
-            st.success(
-                f"Successfully indexed {total_chunks} chunks!"
-            )
+            except Exception as e:
+
+                st.error(
+                    f"Error processing {pdf.name}: {e}"
+                )
 
 
-# Question answering
-if "collection_name" in st.session_state:
+# Display indexed documents
+if st.session_state.indexed_docs:
 
     st.divider()
 
-    st.subheader("Ask Questions")
+    st.subheader("Indexed Documents")
+
+    for doc in st.session_state.indexed_docs.values():
+
+        st.write(
+            f"📄 {doc['file_name']} "
+            f"({doc['total_chunks']} chunks)"
+        )
+
+
+    # Question answering
+    st.divider()
+
+    st.subheader("Ask Questions Across All PDFs")
 
     question = st.text_input(
         "Enter your question"
     )
 
+
     if st.button("Get Answer"):
 
         if question.strip():
 
-            with st.spinner("Retrieving relevant information..."):
-                
+            # Get all collection names
+            collection_names = [
+
+                doc["collection_name"]
+
+                for doc in st.session_state.indexed_docs.values()
+
+            ]
+
+
+            with st.spinner(
+                "Searching all PDFs..."
+            ):
+
+                # STEP 5: Retrieve relevant chunks
                 relevant_chunks = retrieve_chunks(
-                    st.session_state.collection_name,
+                    collection_names,
                     question,
                     top_k=3,
                     distance_threshold=0.45
                 )
 
-                if relevant_chunks:
 
+            if relevant_chunks:
+
+                with st.spinner(
+                    "Generating answer..."
+                ):
+
+                    # STEP 6: Generate answer
                     answer = generate_answer(
                         question,
                         relevant_chunks
                     )
 
-                    st.subheader("Answer")
-                    st.write(answer)
 
-                    st.subheader("Retrieved Sources")
+                st.subheader("Answer")
 
-                    for i, chunk in enumerate(relevant_chunks):
+                st.write(answer)
 
-                        with st.expander(
-                            f"Chunk {i+1} - Page {chunk['page_number']}"
-                        ):
 
-                            st.write(chunk["text"])
+                st.subheader("Retrieved Sources")
 
-                            st.caption(
-                                f"Distance: {chunk['distance']:.4f}"
-                            )
+                for i, chunk in enumerate(
+                    relevant_chunks
+                ):
 
-                else:
+                    with st.expander(
+                        f"{i+1}. {chunk['file_name']} "
+                        f"- Page {chunk['page_number']}"
+                    ):
 
-                    st.warning(
-                        "Sorry, I couldn't find relevant information "
-                        "to answer your question in the uploaded PDF."
-                    )
+                        st.write(chunk["text"])
 
-                    st.info("Retrieved Sources: No relevant chunks found.")
+                        st.caption(
+                            f"Distance: {chunk['distance']:.4f}"
+                        )
+
+
+            else:
+
+                st.warning(
+                    "No relevant information found "
+                    "in the uploaded PDFs."
+                )
+
+
+        else:
+
+            st.warning(
+                "Please enter a question."
+            )
+
+
+else:
+
+    st.info(
+        "Upload and process at least one PDF to start asking questions."
+    )
