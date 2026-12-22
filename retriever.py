@@ -26,14 +26,13 @@ def create_embeddings(texts):
     return embeddings.tolist()
 
 
+
 def index_chunks(chunks, file_name, file_hash):
 
-    # Remove old chunks belonging to this same PDF
-    collection.delete(
-        where={"file_hash": file_hash}
-    )
-
+    # Generate embeddings before replacing existing records
     texts = [chunk["text"] for chunk in chunks]
+
+    embeddings = create_embeddings(texts)
 
     ids = [
         f"{file_hash}_chunk_{i}"
@@ -44,12 +43,16 @@ def index_chunks(chunks, file_name, file_hash):
         {
             "page_number": chunk["page_number"],
             "file_name": file_name,
-            "file_hash": file_hash
+            "file_hash": file_hash,
+            "section": chunk.get("section", "")
         }
         for chunk in chunks
     ]
 
-    embeddings = create_embeddings(texts)
+    # Remove previously indexed chunks for this PDF
+    collection.delete(
+        where={"file_hash": file_hash}
+    )
 
     collection.add(
         ids=ids,

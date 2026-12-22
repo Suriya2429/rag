@@ -3,14 +3,21 @@ import streamlit as st
 import hashlib
 
 from reader import extract_text_from_pdf
-from chunking import create_fixed_chunks
-from retriever import index_chunks, retrieve_chunks
+
+from chunking import create_chunks
+
+from retriever import (
+    index_chunks,
+    retrieve_chunks,
+    create_embeddings
+)
+
 from generator import generate_answer
 
 
-# ----------------------------------
+# ==========================================
 # 1. PAGE CONFIGURATION
-# ----------------------------------
+# ==========================================
 
 st.set_page_config(
     page_title="Multiple PDF RAG",
@@ -21,44 +28,109 @@ st.set_page_config(
 st.title("📚 Multiple PDF RAG Application")
 
 st.write(
-    "Upload multiple PDFs and ask questions "
-    "across all your documents."
+    "Upload multiple PDFs, experiment with eight "
+    "chunking strategies, and ask questions across documents."
 )
 
 
-# ----------------------------------
+# ==========================================
 # 2. SESSION STATE
-# ----------------------------------
+# ==========================================
 
 if "indexed_docs" not in st.session_state:
     st.session_state.indexed_docs = {}
 
 
-# ----------------------------------
-# 3. PDF UPLOAD
-# ----------------------------------
+# ==========================================
+# 3. CHUNKING CONFIGURATION
+# ==========================================
 
-st.subheader("Upload PDF Documents")
+st.header("⚙️ Chunking Configuration")
+
+strategies = [
+    "Fixed-size",
+    "Sliding-window",
+    "Sentence-based",
+    "Paragraph-based",
+    "Recursive character",
+    "Page-based",
+    "Semantic",
+    "Structure-based"
+]
+
+strategy = st.selectbox(
+    "Select Chunking Strategy",
+    strategies
+)
+
+chunk_size = st.number_input(
+    "Maximum Chunk Size (characters)",
+    min_value=100,
+    max_value=2000,
+    value=500,
+    step=100
+)
+
+overlap = 100
+
+if strategy == "Sliding-window":
+
+    overlap = st.number_input(
+        "Chunk Overlap (characters)",
+        min_value=0,
+        max_value=int(chunk_size) - 1,
+        value=min(100, int(chunk_size) - 1),
+        step=10
+    )
+
+similarity_threshold = 0.65
+
+if strategy == "Semantic":
+
+    similarity_threshold = st.slider(
+        "Semantic Similarity Threshold",
+        min_value=0.30,
+        max_value=0.95,
+        value=0.65,
+        step=0.05
+    )
+
+    st.caption(
+        "A lower threshold creates more topic boundaries. "
+        "A higher threshold generally creates fewer boundaries."
+    )
+
+
+# ==========================================
+# 4. PDF UPLOAD
+# ==========================================
+
+st.divider()
+
+st.header("📄 Upload PDF Documents")
 
 uploaded_files = st.file_uploader(
-    "Select PDF files",
+    "Select multiple PDF files",
     type=["pdf"],
     accept_multiple_files=True
 )
 
 
-# ----------------------------------
-# 4. PROCESS PDF DOCUMENTS
-# ----------------------------------
+# ==========================================
+# 5. PROCESS PDF DOCUMENTS
+# ==========================================
 
 if uploaded_files:
 
-    st.write("### Selected Documents")
+    st.subheader("Selected Documents")
 
     for pdf in uploaded_files:
         st.write(f"📄 {pdf.name}")
 
-    if st.button("Process All PDFs", type="primary"):
+    if st.button(
+        "Process All PDFs",
+        type="primary"
+    ):
 
         for pdf in uploaded_files:
 
@@ -68,11 +140,30 @@ if uploaded_files:
                 pdf_bytes
             ).hexdigest()
 
-            # Check whether PDF is already indexed
-            if file_hash in st.session_state.indexed_docs:
+            existing_doc = (
+                st.session_state.indexed_docs.get(file_hash)
+            )
+
+            current_config = {
+                "strategy": strategy,
+                "chunk_size": int(chunk_size),
+                "overlap": int(overlap),
+                "similarity_threshold": similarity_threshold
+            }
+
+            # Skip only when the same PDF has
+            # already been indexed with the same settings
+            if (
+                existing_doc
+                and all(
+                    existing_doc.get(key) == value
+                    for key, value in current_config.items()
+                )
+            ):
 
                 st.info(
-                    f"{pdf.name} is already indexed."
+                    f"{pdf.name} is already indexed "
+                    "with the selected settings."
                 )
 
                 continue
@@ -83,7 +174,7 @@ if uploaded_files:
                     f"Processing {pdf.name}..."
                 ):
 
-                    # STEP 1: Extract PDF text
+                    # STEP 1: EXTRACT PDF TEXT
                     pages = extract_text_from_pdf(
                         pdf_bytes
                     )
@@ -96,11 +187,14 @@ if uploaded_files:
 
                         continue
 
-                    # STEP 2: Create text chunks
-                    chunks = create_fixed_chunks(
-                        pages,
-                        chunk_size=500,
-                        overlap=100
+                    # STEP 2: CREATE CHUNKS
+                    chunks = create_chunks(
+                        pages=pages,
+                        strategy=strategy,
+                        chunk_size=int(chunk_size),
+                        overlap=int(overlap),
+                        embedding_function=create_embeddings,
+                        similarity_threshold=similarity_threshold
                     )
 
                     if not chunks:
@@ -111,22 +205,23 @@ if uploaded_files:
 
                         continue
 
-                    # STEP 3: Create embeddings and store in ChromaDB
+                    # STEP 3: INDEX CHUNKS IN CHROMADB
                     total_chunks = index_chunks(
                         chunks,
                         pdf.name,
                         file_hash
                     )
 
-                    # STEP 4: Save document information
+                    # STEP 4: SAVE INDEXING INFORMATION
                     st.session_state.indexed_docs[file_hash] = {
                         "file_name": pdf.name,
-                        "total_chunks": total_chunks
+                        "total_chunks": total_chunks,
+                        **current_config
                     }
 
                 st.success(
-                    f"✅ {pdf.name}: "
-                    f"{total_chunks} chunks indexed successfully!"
+                    f"✅ {pdf.name}: {total_chunks} chunks "
+                    f"created using {strategy}."
                 )
 
             except Exception as e:
@@ -136,46 +231,62 @@ if uploaded_files:
                 )
 
 
-# ----------------------------------
-# 5. DISPLAY INDEXED DOCUMENTS
-# ----------------------------------
+# ==========================================
+# 6. DISPLAY INDEXED DOCUMENTS
+# ==========================================
 
 if st.session_state.indexed_docs:
 
     st.divider()
 
-    st.subheader("📂 Indexed Documents")
-
-    total_documents = len(
-        st.session_state.indexed_docs
-    )
+    st.header("📂 Indexed Documents")
 
     for doc in st.session_state.indexed_docs.values():
 
-        st.write(
-            f"📄 {doc['file_name']} "
-            f"({doc['total_chunks']} chunks)"
-        )
+        with st.expander(doc["file_name"]):
+
+            st.write(
+                f"**Number of chunks:** {doc['total_chunks']}"
+            )
+
+            st.write(
+                f"**Strategy:** {doc['strategy']}"
+            )
+
+            st.write(
+                f"**Chunk size:** {doc['chunk_size']}"
+            )
+
+            st.write(
+                f"**Overlap:** {doc['overlap']}"
+            )
+
+            if doc["strategy"] == "Semantic":
+
+                st.write(
+                    f"**Similarity threshold:** "
+                    f"{doc['similarity_threshold']}"
+                )
 
     st.caption(
-        f"Total indexed PDFs: {total_documents}"
+        f"Total indexed PDFs: "
+        f"{len(st.session_state.indexed_docs)}"
     )
 
 
-    # ----------------------------------
-    # 6. ASK QUESTIONS
-    # ----------------------------------
+    # ==========================================
+    # 7. ASK QUESTIONS
+    # ==========================================
 
     st.divider()
 
-    st.subheader("💬 Ask Questions Across All PDFs")
+    st.header("💬 Ask Questions Across All PDFs")
 
-    # Streamlit form supports Enter-key submission
     with st.form("question_form"):
 
         question = st.text_input(
             "Enter your question",
-            placeholder="Example: What is BigQuery?"
+            placeholder="Example: What is RAG?"
         )
 
         submitted = st.form_submit_button(
@@ -184,25 +295,24 @@ if st.session_state.indexed_docs:
         )
 
 
-    # ----------------------------------
-    # 7. RETRIEVE AND GENERATE ANSWER
-    # ----------------------------------
+    # ==========================================
+    # 8. RETRIEVAL
+    # ==========================================
 
     if submitted:
 
         if not question.strip():
 
             st.warning(
-                "Please enter a question before submitting."
+                "Please enter a question."
             )
 
         else:
 
             try:
 
-                # STEP 1: RETRIEVAL
                 with st.spinner(
-                    "🔍 Searching your PDF documents..."
+                    "🔍 Searching PDF documents..."
                 ):
 
                     relevant_chunks = retrieve_chunks(
@@ -211,25 +321,26 @@ if st.session_state.indexed_docs:
                         distance_threshold=0.45
                     )
 
-                # STEP 2: CHECK RETRIEVAL RESULTS
                 if not relevant_chunks:
 
                     st.warning(
-                        "🔍 No relevant information found "
+                        "No relevant information found "
                         "in your uploaded PDF documents."
                     )
 
                     st.info(
-                        "Try using different keywords or a "
-                        "more specific question. You can also "
+                        "Try rephrasing your question or "
                         "upload a document containing the answer."
                     )
 
                 else:
 
-                    # STEP 3: GENERATE ANSWER
+                    # ==========================================
+                    # 9. GENERATION
+                    # ==========================================
+
                     with st.spinner(
-                        "🤖 Preparing your answer..."
+                        "🤖 Generating answer..."
                     ):
 
                         answer = generate_answer(
@@ -237,33 +348,28 @@ if st.session_state.indexed_docs:
                             relevant_chunks
                         )
 
-                    # STEP 4: CHECK GENERATED ANSWER
                     if not answer:
 
                         st.warning(
-                            "I found some related passages, "
-                            "but they do not contain enough "
-                            "information to answer your question."
-                        )
-
-                        st.info(
-                            "Please try rephrasing your question "
-                            "or upload a document containing "
-                            "the required information."
+                            "Related passages were found, "
+                            "but there is insufficient evidence "
+                            "to answer your question."
                         )
 
                     else:
 
-                        # STEP 5: DISPLAY ANSWER
                         st.success(
-                            "Answer found in your documents."
+                            "Answer generated from retrieved context."
                         )
 
                         st.subheader("📝 Answer")
 
                         st.write(answer)
 
-                        # STEP 6: DISPLAY SUPPORTING SOURCES
+                        # ==========================================
+                        # 10. SUPPORTING SOURCES
+                        # ==========================================
+
                         st.subheader("📚 Supporting Sources")
 
                         for i, chunk in enumerate(
@@ -280,6 +386,11 @@ if st.session_state.indexed_docs:
 
                                 st.write(chunk["text"])
 
+                                if chunk.get("section"):
+                                    st.caption(
+                                        f"Section: {chunk['section']}"
+                                    )
+
                                 st.caption(
                                     f"Cosine distance: "
                                     f"{chunk['distance']:.4f}"
@@ -288,9 +399,8 @@ if st.session_state.indexed_docs:
             except Exception as e:
 
                 st.error(
-                    f"An error occurred while answering: {e}"
+                    f"An error occurred: {e}"
                 )
-
 
 else:
 
@@ -300,6 +410,6 @@ else:
     )
 
 
-# ----------------------------------
+# ==========================================
 # END OF APPLICATION
-# ----------------------------------
+# ==========================================
