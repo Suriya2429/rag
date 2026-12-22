@@ -12,7 +12,7 @@ embedding_model = SentenceTransformer(
 
 # Persistent ChromaDB
 client = chromadb.PersistentClient(
-    path="./data/chroma_db"
+    path="./chroma_db"
 )
 
 
