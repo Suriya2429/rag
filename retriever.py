@@ -1,31 +1,23 @@
 
 import chromadb
-
 from sentence_transformers import SentenceTransformer
 
+# Load the embedding model
+embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
 
-# Load embedding model
-embedding_model = SentenceTransformer(
-    "all-MiniLM-L6-v2"
-)
-
-
-# Persistent ChromaDB
+# Connect to persistent ChromaDB
 client = chromadb.PersistentClient(
     path="./chroma_db"
 )
 
-
-def get_collection(collection_name):
-
-    return client.get_or_create_collection(
-        name=collection_name,
-        metadata={"hnsw:space": "cosine"}
-    )
+# One collection for all uploaded PDFs
+collection = client.get_or_create_collection(
+    name="pdf_documents",
+    metadata={"hnsw:space": "cosine"}
+)
 
 
 def create_embeddings(texts):
-
     embeddings = embedding_model.encode(
         texts,
         convert_to_numpy=True
@@ -34,31 +26,25 @@ def create_embeddings(texts):
     return embeddings.tolist()
 
 
-# Index one PDF
-def index_chunks(collection_name, chunks, file_name):
+def index_chunks(chunks, file_name, file_hash):
 
-    # Replace the old collection if this PDF is reprocessed
-    try:
-        client.delete_collection(collection_name)
-    except Exception:
-        pass
+    # Remove old chunks belonging to this same PDF
+    collection.delete(
+        where={"file_hash": file_hash}
+    )
 
-    collection = get_collection(collection_name)
-
-    texts = [
-        chunk["text"]
-        for chunk in chunks
-    ]
+    texts = [chunk["text"] for chunk in chunks]
 
     ids = [
-        f"chunk_{i}"
+        f"{file_hash}_chunk_{i}"
         for i in range(len(chunks))
     ]
 
     metadatas = [
         {
             "page_number": chunk["page_number"],
-            "file_name": file_name
+            "file_name": file_name,
+            "file_hash": file_hash
         }
         for chunk in chunks
     ]
@@ -75,69 +61,42 @@ def index_chunks(collection_name, chunks, file_name):
     return len(texts)
 
 
-# Retrieve from multiple PDFs
-def retrieve_chunks(
-    collection_names,
-    question,
-    top_k=3,
-    distance_threshold=0.45
-):
+def retrieve_chunks(question, top_k=5):
 
-    question_embedding = create_embeddings(
-        [question]
+    # Check whether any documents are indexed
+    total_chunks = collection.count()
+
+    if total_chunks == 0:
+        return []
+
+    # Convert question into an embedding
+    question_embedding = create_embeddings([question])
+
+    # Search all uploaded PDFs together
+    results = collection.query(
+        query_embeddings=question_embedding,
+        n_results=min(top_k, total_chunks),
+        include=[
+            "documents",
+            "metadatas",
+            "distances"
+        ]
     )
 
-    all_results = []
+    retrieved_chunks = []
 
-    for collection_name in collection_names:
+    if results["documents"] and results["documents"][0]:
 
-        collection = get_collection(collection_name)
-
-        count = collection.count()
-
-        if count == 0:
-            continue
-
-        results = collection.query(
-            query_embeddings=question_embedding,
-            n_results=min(top_k, count),
-            include=[
-                "documents",
-                "metadatas",
-                "distances"
-            ]
-        )
-
-        if not results["documents"]:
-            continue
-
-        for i, document in enumerate(
-            results["documents"][0]
-        ):
-
-            distance = results["distances"][0][i]
-
-            if distance > distance_threshold:
-                continue
+        for i, document in enumerate(results["documents"][0]):
 
             metadata = results["metadatas"][0][i]
+            distance = results["distances"][0][i]
 
-            all_results.append({
-
+            retrieved_chunks.append({
                 "text": document,
-
-                "page_number": metadata["page_number"],
-
                 "file_name": metadata["file_name"],
-
+                "page_number": metadata["page_number"],
                 "distance": distance
-
             })
 
-    # Sort all results by similarity
-    all_results.sort(
-        key=lambda x: x["distance"]
-    )
-
-    # Return the best matching chunks across all PDFs
-    return all_results[:top_k]
+    return retrieved_chunks

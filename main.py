@@ -4,14 +4,13 @@ import hashlib
 
 from reader import extract_text_from_pdf
 from chunking import create_fixed_chunks
-
-from retriever import (
-    index_chunks,
-    retrieve_chunks
-)
-
+from retriever import index_chunks, retrieve_chunks
 from generator import generate_answer
 
+
+# ----------------------------------
+# PAGE CONFIGURATION
+# ----------------------------------
 
 st.set_page_config(
     page_title="Multiple PDF RAG",
@@ -21,78 +20,70 @@ st.set_page_config(
 st.title("📚 Multiple PDF RAG Application")
 
 st.write(
-    "Upload multiple PDFs and ask questions across all documents."
+    "Upload multiple PDFs and ask questions "
+    "across all your documents."
 )
 
 
-# Store indexed PDF information
+# ----------------------------------
+# SESSION STATE
+# ----------------------------------
+
 if "indexed_docs" not in st.session_state:
     st.session_state.indexed_docs = {}
 
 
-# Multiple PDF upload
+# ----------------------------------
+# PDF UPLOAD
+# ----------------------------------
+
 uploaded_files = st.file_uploader(
-    "Upload PDF files",
+    "Upload PDF documents",
     type=["pdf"],
     accept_multiple_files=True
 )
 
 
-# Display uploaded files
+# ----------------------------------
+# PROCESS PDF DOCUMENTS
+# ----------------------------------
+
 if uploaded_files:
 
-    st.subheader("Uploaded PDF files")
+    st.subheader("Uploaded Documents")
 
     for pdf in uploaded_files:
-
         st.write(f"📄 {pdf.name}")
 
-
-    # Process all PDFs
     if st.button("Process All PDFs"):
 
         for pdf in uploaded_files:
 
             pdf_bytes = pdf.getvalue()
 
-            # Generate unique hash
             file_hash = hashlib.sha256(
                 pdf_bytes
-            ).hexdigest()[:20]
+            ).hexdigest()
 
-            collection_name = f"pdf_{file_hash}"
-
-            # Skip already indexed PDFs
+            # Avoid processing the same PDF again
             if file_hash in st.session_state.indexed_docs:
-
-                st.info(
-                    f"{pdf.name} is already indexed."
-                )
-
+                st.info(f"{pdf.name} is already indexed.")
                 continue
-
 
             try:
 
-                with st.spinner(
-                    f"Processing {pdf.name}..."
-                ):
+                with st.spinner(f"Processing {pdf.name}..."):
 
-                    # STEP 1: Extract PDF text
-                    pages = extract_text_from_pdf(
-                        pdf_bytes
-                    )
+                    # Step 1: Extract PDF text
+                    pages = extract_text_from_pdf(pdf_bytes)
 
                     if not pages:
-
                         st.warning(
-                            f"No extractable text found in {pdf.name}."
+                            f"No extractable text found in {pdf.name}"
                         )
-
                         continue
 
-
-                    # STEP 2: Create chunks
+                    # Step 2: Create chunks
                     chunks = create_fixed_chunks(
                         pages,
                         chunk_size=500,
@@ -100,50 +91,38 @@ if uploaded_files:
                     )
 
                     if not chunks:
-
                         st.warning(
-                            f"No chunks created for {pdf.name}."
+                            f"No chunks created for {pdf.name}"
                         )
-
                         continue
 
-
-                    # STEP 3: Create embeddings
-                    # STEP 4: Store in ChromaDB
+                    # Step 3: Generate embeddings and store
                     total_chunks = index_chunks(
-                        collection_name,
                         chunks,
-                        pdf.name
+                        pdf.name,
+                        file_hash
                     )
 
-
-                    # Save PDF information
-                    st.session_state.indexed_docs[
-                        file_hash
-                    ] = {
-
+                    # Save document information
+                    st.session_state.indexed_docs[file_hash] = {
                         "file_name": pdf.name,
-
-                        "collection_name": collection_name,
-
                         "total_chunks": total_chunks
-
                     }
 
-
                 st.success(
-                    f"{pdf.name}: {total_chunks} chunks indexed successfully!"
+                    f"{pdf.name}: {total_chunks} chunks indexed!"
                 )
 
-
             except Exception as e:
-
                 st.error(
                     f"Error processing {pdf.name}: {e}"
                 )
 
 
-# Display indexed documents
+# ----------------------------------
+# DISPLAY INDEXED DOCUMENTS
+# ----------------------------------
+
 if st.session_state.indexed_docs:
 
     st.divider()
@@ -157,97 +136,98 @@ if st.session_state.indexed_docs:
             f"({doc['total_chunks']} chunks)"
         )
 
+    st.caption(
+        f"Total PDFs indexed: "
+        f"{len(st.session_state.indexed_docs)}"
+    )
 
-    # Question answering
+
+    # ----------------------------------
+    # QUESTION AND ANSWER
+    # ----------------------------------
+
     st.divider()
 
     st.subheader("Ask Questions Across All PDFs")
 
-    question = st.text_input(
-        "Enter your question"
-    )
+    # Form supports Enter-key submission
+    with st.form("question_form"):
 
+        question = st.text_input(
+            "Enter your question",
+            placeholder="Example: What is BigQuery?"
+        )
 
-    if st.button("Get Answer"):
+        submitted = st.form_submit_button(
+            "Get Answer"
+        )
 
-        if question.strip():
+    if submitted:
 
-            # Get all collection names
-            collection_names = [
+        if not question.strip():
 
-                doc["collection_name"]
-
-                for doc in st.session_state.indexed_docs.values()
-
-            ]
-
-
-            with st.spinner(
-                "Searching all PDFs..."
-            ):
-
-                # STEP 5: Retrieve relevant chunks
-                relevant_chunks = retrieve_chunks(
-                    collection_names,
-                    question,
-                    top_k=3,
-                    distance_threshold=0.45
-                )
-
-
-            if relevant_chunks:
-
-                with st.spinner(
-                    "Generating answer..."
-                ):
-
-                    # STEP 6: Generate answer
-                    answer = generate_answer(
-                        question,
-                        relevant_chunks
-                    )
-
-
-                st.subheader("Answer")
-
-                st.write(answer)
-
-
-                st.subheader("Retrieved Sources")
-
-                for i, chunk in enumerate(
-                    relevant_chunks
-                ):
-
-                    with st.expander(
-                        f"{i+1}. {chunk['file_name']} "
-                        f"- Page {chunk['page_number']}"
-                    ):
-
-                        st.write(chunk["text"])
-
-                        st.caption(
-                            f"Distance: {chunk['distance']:.4f}"
-                        )
-
-
-            else:
-
-                st.warning(
-                    "No relevant information found "
-                    "in the uploaded PDFs."
-                )
-
+            st.warning("Please enter a question.")
 
         else:
 
-            st.warning(
-                "Please enter a question."
-            )
+            try:
 
+                # Step 1: Retrieve relevant chunks
+                with st.spinner("Searching all PDFs..."):
+
+                    relevant_chunks = retrieve_chunks(
+                        question,
+                        top_k=5
+                    )
+
+                if not relevant_chunks:
+
+                    st.warning(
+                        "No documents have been indexed yet."
+                    )
+
+                else:
+
+                    # Step 2: Generate answer
+                    with st.spinner("Generating answer..."):
+
+                        answer = generate_answer(
+                            question,
+                            relevant_chunks
+                        )
+
+                    st.subheader("Answer")
+
+                    st.write(answer)
+
+                    # Step 3: Display sources
+                    st.subheader("Retrieved Sources")
+
+                    for i, chunk in enumerate(relevant_chunks):
+
+                        title = (
+                            f"{i + 1}. {chunk['file_name']} "
+                            f"- Page {chunk['page_number']}"
+                        )
+
+                        with st.expander(title):
+
+                            st.write(chunk["text"])
+
+                            st.caption(
+                                f"Cosine distance: "
+                                f"{chunk['distance']:.4f}"
+                            )
+
+            except Exception as e:
+
+                st.error(
+                    f"An error occurred while answering: {e}"
+                )
 
 else:
 
     st.info(
-        "Upload and process at least one PDF to start asking questions."
+        "Upload and process at least one PDF "
+        "to start asking questions."
     )
