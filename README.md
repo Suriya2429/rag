@@ -1034,7 +1034,7 @@ Build a simple multi-document RAG application from scratch and understand every 
 
 ---
 
-**Author:** Personal RAG Learning Project
+**Author:** Suriya A
 
 **Language:** Python
 
